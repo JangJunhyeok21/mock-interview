@@ -18,8 +18,17 @@ def main():
     from app.paths import user_data_dir
 
     setup_logging(user_data_dir())
-    logging.getLogger("app").info("시작")
+    logging.getLogger("app").info("시작 %s", " ".join(sys.argv[1:]))
     register_cuda_dlls()
+    if "--selftest" in sys.argv:
+        # 배포본 점검: MockInterview.exe --selftest [결과 파일]
+        from pathlib import Path
+
+        from app.diagnostics import run_selftest
+
+        i = sys.argv.index("--selftest")
+        out = Path(sys.argv[i + 1]) if len(sys.argv) > i + 1 else user_data_dir() / "selftest.txt"
+        sys.exit(1 if run_selftest(out) else 0)
     from PySide6.QtWidgets import QApplication
 
     from app.ui.main_window import MainWindow

@@ -2,10 +2,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl, Signal
+import sys
+import threading
+
+from PySide6.QtCore import QProcess, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+                               QMessageBox, QProgressDialog, QPushButton, QVBoxLayout, QWidget)
 
 from ..parsing.extract import SUPPORTED
 from ..paths import app_root
@@ -76,6 +79,7 @@ class DropPage(QWidget):
     files_selected = Signal(list)
     set_selected = Signal(str)
     report_selected = Signal(str)
+    _gpu_offer = Signal(bool)
 
     def __init__(self):
         super().__init__()
@@ -98,7 +102,15 @@ class DropPage(QWidget):
         tpl.setToolTip("본질문, 꼬리질문, 답변 시간, 키워드를 적는 양식 파일이 있는 폴더를 엽니다")
         tpl.clicked.connect(self._open_templates)
         head.addWidget(tpl, 0, Qt.AlignmentFlag.AlignBottom)
+        self.gpu_btn = QPushButton("GPU 가속 받기")
+        self.gpu_btn.setToolTip("NVIDIA 그래픽카드로 음성 인식을 더 빠르고 정확하게 합니다. 한 번만 받으면 됩니다")
+        self.gpu_btn.clicked.connect(self._install_gpu)
+        self.gpu_btn.hide()
+        head.addSpacing(8)
+        head.addWidget(self.gpu_btn, 0, Qt.AlignmentFlag.AlignBottom)
         root.addLayout(head)
+        self._gpu_offer.connect(self.gpu_btn.setVisible)
+        threading.Thread(target=self._check_gpu, name="gpu-check", daemon=True).start()
         root.addSpacing(22)
 
         self.drop = DropZone()
@@ -144,6 +156,55 @@ class DropPage(QWidget):
         path = it.data(Qt.ItemDataRole.UserRole)
         if path:
             self.report_selected.emit(path)
+
+    def _check_gpu(self):
+        from ..gpu_addon import offer_available
+
+        try:
+            self._gpu_offer.emit(offer_available())
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _install_gpu(self):
+        from ..gpu_addon import AddonInstaller, manifest, total_size
+
+        m = manifest()
+        if not m:
+            return
+        gb = total_size(m) / 1024**3
+        r = QMessageBox.question(
+            self, "GPU 가속 받기",
+            f"NVIDIA 그래픽카드용 음성 인식 파일 {gb:.1f}GB를 GitHub 릴리스에서 받아 앱 폴더에 설치합니다.\n"
+            "인터넷은 이번 한 번만 씁니다. 받는 데 몇 분 걸립니다. 계속할까요?")
+        if r != QMessageBox.StandardButton.Yes:
+            return
+        dlg = QProgressDialog("준비 중", "취소", 0, 1000, self)
+        dlg.setWindowTitle("GPU 가속 받기")
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        dlg.setMinimumWidth(420)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        inst = AddonInstaller(m)
+        self._installer = inst
+        inst.progress.connect(lambda v, msg: (dlg.setValue(v), dlg.setLabelText(msg)))
+        dlg.canceled.connect(inst.cancel)
+
+        def ok():
+            dlg.close()
+            self.gpu_btn.hide()
+            a = QMessageBox.question(self, "설치 완료", "GPU 가속을 설치했습니다. 앱을 다시 시작하면 적용됩니다. 지금 다시 시작할까요?")
+            if a == QMessageBox.StandardButton.Yes:
+                QProcess.startDetached(sys.executable, sys.argv[1:])
+                QApplication.quit()
+
+        def fail(msg: str):
+            dlg.close()
+            QMessageBox.warning(self, "설치하지 못했습니다", f"{msg}\n\nGPU 없이도 모든 기능은 CPU로 동작합니다.")
+
+        inst.done.connect(ok)
+        inst.failed.connect(fail)
+        dlg.show()
+        inst.start()
 
     def _open_templates(self):
         d = app_root() / "examples"

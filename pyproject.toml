@@ -26,3 +26,8 @@ dependencies = [
 
 [tool.uv]
 required-environments = ["sys_platform == 'win32' and platform_machine == 'AMD64'"]
+
+[dependency-groups]
+dev = [
+    "pyinstaller>=6.22.3",
+]

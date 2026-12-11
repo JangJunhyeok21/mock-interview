@@ -18,3 +18,5 @@ tests/fixtures/*.md
 tests/fixtures/*.wav
 tests/fixtures/*.mp4
 tests/test_local_fixtures.py
+release/
+build/pyi/

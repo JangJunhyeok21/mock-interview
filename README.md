@@ -40,13 +40,42 @@
 
 ## 설치
 
-### 요구 사항
+### 실행 파일로 바로 쓰기 (권장)
+Python 같은 개발 도구 없이 실행 파일만으로 모든 기능을 쓸 수 있습니다.
+
+1. [Releases](https://github.com/JangJunhyeok21/mock-interview/releases/latest)에서 `MockInterview-v<버전>-win64.zip`(약 0.8GB)을 받습니다.
+2. 압축을 풀고 `MockInterview\MockInterview.exe`를 실행합니다.
+   - 문서나 바탕화면처럼 쓰기 가능한 폴더에 푸세요. `Program Files`는 권장하지 않습니다.
+   - 서명하지 않은 프로그램이라 처음 실행할 때 Windows SmartScreen 경고가 뜰 수 있습니다. **추가 정보 → 실행**을 누르면 됩니다.
+3. 기본 상태로도 모든 기능이 동작합니다. 음성 인식은 CPU와 small 모델로 하며, 답변 1분당 분석에 20~40초 걸립니다.
+
+**NVIDIA 그래픽카드가 있다면 (선택)**
+- 첫 화면 오른쪽 위에 **GPU 가속 받기** 버튼이 나타납니다. 누르면 추가 파일(약 2.8GB)을 같은 릴리스에서 받아 자동으로 설치합니다. 다시 시작하면 바로 적용됩니다.
+  - 들어가는 것: CUDA 라이브러리(cuBLAS·cuDNN)와 큰 음성 인식 모델 large-v3-turbo
+  - CUDA Toolkit을 따로 설치하거나 환경 변수를 설정할 필요가 없습니다. **NVIDIA 그래픽카드 드라이버만** 있으면 됩니다.
+  - 받은 파일은 SHA-256으로 손상 여부를 확인한 뒤 설치합니다. 인터넷은 이때 한 번만 쓰고, 분석은 계속 오프라인입니다.
+- 인터넷 없는 PC라면 릴리스의 `gpu-cuda`, `gpu-model` zip을 받아 `MockInterview` 폴더가 있는 위치에 그대로 풀어도 같습니다.
+- GPU를 쓰지 못하는 상황(드라이버 없음·오래된 드라이버·오래된 그래픽카드)이면 자동으로 CPU로 넘어갑니다.
+
+| 릴리스 파일 | 크기 | 내용 |
+|---|---|---|
+| `MockInterview-v<버전>-win64.zip` | 약 0.8GB | 실행 파일, 얼굴·자세 모델, 음성 인식 small 모델, 질문지 양식 |
+| `MockInterview-v<버전>-gpu-cuda.zip` | 약 1.2GB | (선택) CUDA 라이브러리 → `MockInterview\cuda\` |
+| `MockInterview-v<버전>-gpu-model.zip` | 약 1.5GB | (선택) 음성 인식 large-v3-turbo → `MockInterview\models\` |
+| `SHA256SUMS.txt` | | 파일 검증용 해시 |
+
+**배포본 점검:** `MockInterview.exe --selftest`를 실행하면 창을 띄우지 않고 모델·얼굴 분석·음성 인식·ffmpeg·화면을 점검해
+`%LOCALAPPDATA%\MockInterview\selftest.txt`에 결과를 씁니다. 음성 인식 줄에 `cuda/...`가 보이면 GPU로 동작하는 것입니다.
+
+### 소스에서 실행하기 (개발용)
+
+요구 사항
 - Windows 10/11, 웹캠, 마이크
 - [uv](https://docs.astral.sh/uv/) (Python 3.12를 알아서 받아 씁니다)
 - 선택: NVIDIA GPU. 있으면 음성 인식이 빨라지고, 없으면 CPU로 자동 전환됩니다.
 - 한국어 TTS 음성: Windows 설정 → 시간 및 언어 → 음성에서 한국어 음성이 설치되어 있어야 합니다. 보통 기본 포함입니다.
 
-### 설치 순서
+설치 순서
 ```powershell
 git clone https://github.com/<계정>/mock-interview.git
 cd mock-interview
@@ -241,6 +270,17 @@ uv run python tests/make_fake_session.py <폴더> <wav>     # 녹화 없이 분�
 uv run python tests/harness_interview.py <폴더> 40 "3:space,5:n,8:space"   # 가짜 카메라·마이크로 면접 화면 키 입력 시험 (--real: 실제 장치)
 ```
 
+### 배포본 만들기
+```powershell
+uv sync                                   # pyinstaller 포함
+uv run python scripts/download_models.py  # models/ 준비 (large-v3-turbo, small, MediaPipe)
+uv run python packaging/build.py          # dist/MockInterview/ 빌드 + release/ 에 zip 3개와 SHA256SUMS.txt
+```
+- 설정은 `packaging/mock_interview.spec`, 순서는 `packaging/build.py`에 있습니다.
+- GPU 추가 zip을 먼저 만들고 그 크기·SHA-256을 기본 배포본의 `gpu_addons.json`에 적습니다. 앱의 **GPU 가속 받기**는 이 값으로 같은 버전(`v<버전>` 태그) 릴리스 파일을 받아 검증합니다.
+- 버전은 `pyproject.toml`과 `app/version.py`를 함께 올립니다. 다르면 빌드가 멈춥니다.
+- GitHub 릴리스는 파일 하나에 2GB까지라 CUDA·큰 모델을 따로 나눴습니다.
+
 | 경로 | 역할 |
 |---|---|
 | `app/parsing/` | 문서 → 공통 블록(`extract.py`) → 질문 휴리스틱(`rules.py`) |
@@ -249,11 +289,13 @@ uv run python tests/harness_interview.py <폴더> 40 "3:space,5:n,8:space"   # �
 | `app/scoring/` | 기준값(yaml)과 점수·피드백 문장 규칙 |
 | `app/report/` | HTML 템플릿, 인라인 SVG 차트, Markdown 요약 |
 | `app/ui/` | PySide6 화면 (첫 화면 · 질문 편집 · 면접 · 분석 결과) |
+| `app/gpu_addon.py` | 배포본의 GPU 추가 파일 받기·검증·설치 |
+| `packaging/` | PyInstaller 설정과 배포본 빌드 스크립트 |
 
 ### 기술 스택
 PySide6 · OpenCV · MediaPipe Tasks · faster-whisper(CTranslate2) · praat-parselmouth · sounddevice · imageio-ffmpeg · Jinja2 · python-docx · PyMuPDF · olefile
 
 ### 로드맵
-- [ ] PyInstaller로 exe 배포본 만들기 (모델 동봉, 설치 없이 실행)
+- [x] PyInstaller로 exe 배포본 만들기 (설치 없이 실행, GPU 가속은 앱 안에서 받기)
 - [ ] 실사용 데이터로 시선 각도·말 속도 기준값 보정
 - [ ] 답변 중 실시간 말 속도 표시
