@@ -11,6 +11,7 @@ import logging
 import shutil
 import subprocess
 import sys
+import time
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -85,20 +86,16 @@ class AddonInstaller(QThread):
                 name, size, sha = f["name"], int(f["size"]), f["sha256"]
                 url = f"https://github.com/{REPO}/releases/download/v{ver}/{name}"
                 dst = tmp / name
-                h = hashlib.sha256()
                 log.info("GPU 추가 파일 받기: %s", url)
-                with urllib.request.urlopen(url, timeout=60) as r, open(dst, "wb") as out:
-                    while True:
-                        if self.cancelled:
-                            raise RuntimeError("취소했습니다")
-                        chunk = r.read(1 << 20)
-                        if not chunk:
-                            break
-                        out.write(chunk)
+                base = got
+                self._download(url, dst, size, lambda n: self.progress.emit(
+                    int(900 * (base + n) / max(1, total)),
+                    f"받는 중  {(base + n) / 1024**3:.2f} / {total / 1024**3:.2f} GB"))
+                got += size
+                h = hashlib.sha256()
+                with open(dst, "rb") as fh:
+                    for chunk in iter(lambda: fh.read(1 << 20), b""):
                         h.update(chunk)
-                        got += len(chunk)
-                        self.progress.emit(int(900 * got / max(1, total)),
-                                           f"받는 중  {got / 1024**3:.2f} / {total / 1024**3:.2f} GB")
                 if dst.stat().st_size != size or h.hexdigest() != sha:
                     raise RuntimeError(f"{name} 파일이 손상되었습니다. 다시 시도해 주세요.")
             for i, f in enumerate(self.m["files"]):
@@ -114,6 +111,48 @@ class AddonInstaller(QThread):
             self.failed.emit(str(e) or e.__class__.__name__)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def _download(self, url: str, dst: Path, size: int, on_bytes) -> None:
+        """끊기면 받은 데까지 이어서(Range) 다시 요청한다. 연속 실패 8번이면 포기."""
+        fails = 0
+        dst.write_bytes(b"")
+        while True:
+            have = dst.stat().st_size
+            if have >= size:
+                return
+            if self.cancelled:
+                raise RuntimeError("취소했습니다")
+            req = urllib.request.Request(url, headers={"Range": f"bytes={have}-"} if have else {})
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r, open(dst, "ab") as out:
+                    if have and r.status != 206:  # 이어받기를 지원하지 않으면 처음부터
+                        out.truncate(0)
+                        have = 0
+                    while True:
+                        if self.cancelled:
+                            raise RuntimeError("취소했습니다")
+                        chunk = r.read(1 << 20)
+                        if not chunk:
+                            break
+                        out.write(chunk)
+                        have += len(chunk)
+                        fails = 0
+                        on_bytes(have)
+            except RuntimeError:
+                raise
+            except Exception as e:  # noqa: BLE001  연결 끊김·시간 초과
+                fails += 1
+                log.warning("다운로드 끊김 (%d/8) at %d/%d: %s", fails, dst.stat().st_size, size, e)
+                if fails >= 8:
+                    raise RuntimeError("인터넷 연결이 계속 끊겨 받지 못했습니다. 잠시 뒤 다시 시도해 주세요.") from e
+                time.sleep(min(30, 2 ** fails))
+                continue
+            if dst.stat().st_size < size:
+                fails += 1
+                log.warning("다운로드가 일찍 끝남 (%d/8) at %d/%d", fails, dst.stat().st_size, size)
+                if fails >= 8:
+                    raise RuntimeError("인터넷 연결이 계속 끊겨 받지 못했습니다. 잠시 뒤 다시 시도해 주세요.")
+                time.sleep(min(30, 2 ** fails))
 
     @staticmethod
     def _extract(zpath: Path):
