@@ -1,0 +1,20 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+models/
+dist/
+build/out/
+*.spec.bak
+tests/fixtures/*.pdf
+tests/fixtures/*.hwp
+tests/fixtures/*.md
+tests/fixtures/*.wav
+tests/fixtures/*.mp4
+tests/test_local_fixtures.py

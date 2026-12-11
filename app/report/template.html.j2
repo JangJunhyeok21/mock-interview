@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>모의면접 리포트 · {{ s.title }} · {{ s.created }}</title>
+<style>
+:root{color-scheme:light;--surface:#ffffff;--surface-2:#f6f6f4;--line:#e6e6e3;--text:#191919;--text-2:#666666;
+--series:#257de0;--band:#ececea;--good:#0aac23;--bad:#dc3c3d;--warn:#fbb315;--accent:#257de0}
+@media (prefers-color-scheme: dark){:root{color-scheme:dark;--surface:#191919;--surface-2:#222221;--line:#333331;--text:#efefef;--text-2:#9c9c9c;
+--series:#338ced;--band:#2a2a28;--accent:#338ced}}
+*{box-sizing:border-box}
+body{margin:0;font-family:"Pretendard","Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif;background:var(--surface-2);color:var(--text);line-height:1.55}
+main{max-width:980px;margin:0 auto;padding:32px 20px 80px}
+h1{font-size:24px;margin:0 0 4px} h2{font-size:18px;margin:36px 0 12px} h3{font-size:15px;margin:18px 0 6px}
+.muted{color:var(--text-2)} .card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:20px;margin:14px 0}
+.hero{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.stat{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px}
+.stat .k{font-size:13px;color:var(--text-2)} .stat .v{font-size:32px;font-weight:700;font-variant-numeric:tabular-nums}
+.stat .v small{font-size:14px;color:var(--text-2);font-weight:400}
+table{width:100%;border-collapse:collapse;font-size:14px} th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--text-2);font-weight:600} th.num,td.num{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+.badge{display:inline-flex;align-items:center;gap:4px;font-size:13px;white-space:nowrap}
+.badge.ok::before{content:"✔";color:var(--good)} .badge.ng::before{content:"▲";color:var(--bad)}
+.q{font-size:17px;font-weight:700;margin:0 0 4px} .follow{font-size:12px;border:1px solid var(--line);border-radius:999px;padding:1px 8px;margin-left:6px;color:var(--text-2)}
+video{width:100%;max-height:420px;background:#000;border-radius:8px}
+.transcript{background:var(--surface-2);border-radius:8px;padding:12px 14px;white-space:pre-wrap;font-size:14px}
+.kw-hit{display:inline-block;margin:2px;padding:1px 8px;border-radius:999px;border:1px solid var(--line)}
+.kw-hit.h::before{content:"✔ ";color:var(--good)} .kw-hit.m::before{content:"✕ ";color:var(--bad)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px} @media(max-width:760px){.grid2,.hero{grid-template-columns:1fr 1fr}}
+svg.chart{width:100%;height:auto;display:block;overflow:visible}
+svg .grid{stroke:var(--line);stroke-width:1} svg .tick,svg .axis-label{fill:var(--text-2);font-size:11px}
+svg .series{fill:none;stroke:var(--series);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+svg .band{fill:var(--band)} svg .cross{stroke:var(--text-2);stroke-width:1}
+svg .dot{fill:var(--series);stroke:var(--surface);stroke-width:2} svg .hit{fill:transparent}
+svg .value{fill:var(--text);font-size:12px;font-weight:600}
+svg rect.good{fill:var(--good)} svg rect.bad{fill:var(--bad)}
+.legend{display:flex;gap:16px;font-size:12px;color:var(--text-2);margin-top:4px}
+.sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}.sw.good{background:var(--good)}.sw.bad{background:var(--bad)}
+#tip{position:fixed;pointer-events:none;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:12px;box-shadow:0 2px 8px rgba(0,0,0,.15);display:none;z-index:9}
+a{color:var(--accent)} .toc a{text-decoration:none} .toc li{margin:2px 0}
+details summary{cursor:pointer;color:var(--text-2);font-size:13px}
+</style>
+</head>
+<body>
+<main>
+<h1>모의면접 리포트</h1>
+<div class="muted">{{ s.title }} · {{ s.created }} · 답변 {{ s.answers }}개 · 음성 인식 {{ s.stt_device or "사용 안 함" }}</div>
+
+<div class="hero" style="margin-top:20px">
+  <div class="stat"><div class="k">종합</div><div class="v">{{ s.total }}<small> / 100</small></div></div>
+  <div class="stat"><div class="k">음성 전달</div><div class="v">{{ s.group_scores.get('voice','–') }}</div></div>
+  <div class="stat"><div class="k">표정·시선·자세</div><div class="v">{{ s.group_scores.get('video','–') }}</div></div>
+  <div class="stat"><div class="k">답변 구성</div><div class="v">{{ s.group_scores.get('content','–') }}</div></div>
+</div>
+
+{% if top_issues %}
+<div class="card"><h3 style="margin-top:0">이번 세션에서 가장 자주 걸린 항목</h3>
+<ol>{% for label, cnt, ex in top_issues %}<li><b>{{ label }}</b> — {{ cnt }}개 답변 · <span class="muted">{{ ex }}</span></li>{% endfor %}</ol></div>
+{% endif %}
+
+<h2>점수 추이</h2>
+<div class="card">{{ trend|safe }}</div>
+
+<h2>질문별 결과</h2>
+<div class="card"><table>
+<thead><tr><th>#</th><th>질문</th><th class="num">종합</th><th class="num">음성</th><th class="num">영상</th><th class="num">구성</th></tr></thead>
+<tbody>{% for r in results %}<tr><td>{{ loop.index }}</td><td><a href="#a{{ loop.index }}">{{ r.text }}</a>{% if r.is_followup %}<span class="follow">꼬리</span>{% endif %}</td>
+<td class="num"><b>{{ r.score.total }}</b></td><td class="num">{{ r.score.group_scores.get('voice','–') }}</td><td class="num">{{ r.score.group_scores.get('video','–') }}</td><td class="num">{{ r.score.group_scores.get('content','–') }}</td></tr>{% endfor %}</tbody>
+</table></div>
+
+{% for r in results %}
+<section class="card" id="a{{ loop.index }}">
+  <p class="q">Q{{ loop.index }}. {{ r.text }}{% if r.is_followup %}<span class="follow">꼬리질문</span>{% endif %}</p>
+  <div class="muted" style="font-size:13px">{% if r.category %}{{ r.category }} · {% endif %}답변 {{ "%.0f"|format(r.answer_dur) }}초 / 제한 {{ r.limit }}초 · 종합 {{ r.score.total }}점</div>
+  {% if r.mp4 %}<video controls preload="metadata" src="{{ r.mp4 }}"></video>{% endif %}
+
+  <h3>피드백</h3>
+  <table><thead><tr><th>항목</th><th>측정값</th><th class="num">점수</th><th>코멘트</th></tr></thead><tbody>
+  {% for it in r.score['items'] %}<tr><td><span class="badge {{ 'ok' if it.ok else 'ng' }}">{{ it.label }}</span></td><td>{{ it.value }}</td><td class="num">{{ it.score }}</td><td>{{ it.feedback }}</td></tr>{% endfor %}
+  </tbody></table>
+
+  <h3>답변 전사</h3>
+  <div class="transcript">{{ r.transcript.text or "(음성을 인식하지 못했습니다)" }}</div>
+  {% if r.content and r.content['keywords'] %}
+  <h3>준비 키워드{% if r.content.auto_keywords %} <span class="muted" style="font-weight:400">(스크립트에서 자동 추출)</span>{% endif %}</h3>
+  <div>{% for k in r.content['keywords'] %}<span class="kw-hit {{ 'h' if k in r.content.hit else 'm' }}">{{ k }}</span>{% endfor %}</div>
+  {% endif %}
+
+  {% if r.charts.pitch %}
+  <h3>음 높낮이 <span class="muted" style="font-weight:400">(내 평균 음높이 = 0, 세미톤 · 선이 끊긴 곳은 무성음)</span></h3>{{ r.charts.pitch|safe }}
+  <h3>성량 <span class="muted" style="font-weight:400">(회색 = 쉼 구간)</span></h3>{{ r.charts.intensity|safe }}
+  {% endif %}
+  {% if r.charts.gaze %}<h3>시선</h3>{{ r.charts.gaze|safe }}{% endif %}
+  <details><summary>측정 원값 보기</summary>
+  <table>{% for k, v in r.raw.items() %}<tr><td>{{ k }}</td><td>{{ v }}</td></tr>{% endfor %}</table></details>
+</section>
+{% endfor %}
+<p class="muted" style="font-size:12px">점수는 규칙 기반 연습용 지표입니다. 기준값은 설정 폴더의 thresholds.yaml에서 조정할 수 있습니다.
+답변 내용(논리·두괄식)은 평가하지 않습니다. 전사문이 담긴 report.md를 LLM에 넘겨 내용 피드백을 따로 받을 수 있습니다.</p>
+</main>
+<div id="tip"></div>
+<script>
+(function(){
+  const tip=document.getElementById('tip');
+  document.querySelectorAll('svg.chart.line').forEach(svg=>{
+    const pts=JSON.parse(svg.dataset.points), unit=svg.dataset.unit, x0=+svg.dataset.x0, x1=+svg.dataset.x1,
+          padl=+svg.dataset.padl, pw=+svg.dataset.pw, cross=svg.querySelector('.cross');
+    svg.addEventListener('mousemove',e=>{
+      const r=svg.getBoundingClientRect(), vx=(e.clientX-r.left)/r.width*svg.viewBox.baseVal.width;
+      const t=x0+(vx-padl)/pw*(x1-x0); if(t<x0||t>x1){tip.style.display='none';cross.setAttribute('visibility','hidden');return;}
+      let best=null,bd=1e9; for(const p of pts){const d=Math.abs(p[0]-t); if(d<bd){bd=d;best=p;}}
+      const cx=padl+(best[0]-x0)/(x1-x0)*pw; cross.setAttribute('x1',cx);cross.setAttribute('x2',cx);cross.setAttribute('visibility','visible');
+      const mm=Math.floor(best[0]/60), ss=String(Math.floor(best[0]%60)).padStart(2,'0');
+      tip.textContent=`${mm}:${ss} · ${best[1]===null?'무성음':best[1].toFixed(1)+' '+unit}`;
+      tip.style.display='block'; tip.style.left=(e.clientX+12)+'px'; tip.style.top=(e.clientY-28)+'px';
+    });
+    svg.addEventListener('mouseleave',()=>{tip.style.display='none';cross.setAttribute('visibility','hidden');});
+  });
+})();
+</script>
+</body>
+</html>

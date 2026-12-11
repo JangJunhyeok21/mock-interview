@@ -1,0 +1,36 @@
+# 평가 기준값. 숫자를 바꾸면 다음 분석부터 반영된다.
+voice:
+  rate_sps: [3.8, 5.2]        # 말 속도(음절/초, 쉼 포함) 적정 범위
+  rate_hard: [3.0, 6.2]       # 이 범위 밖이면 크게 감점
+  pitch_std_st_min: 2.0       # 억양 변동(세미톤 표준편차) 최소 — 미만이면 단조로움
+  pitch_std_st_max: 5.5       # 초과면 들뜬 억양
+  rising_end_max: 0.4         # 문장 끝 올림 비율 상한
+  tail_drop_db_max: 4.0       # 답변 후반 성량 하락 허용치(dB)
+  intensity_min_db: 50        # 평균 성량 하한(마이크 감도에 따라 조정)
+  long_pause_sec: 2.5         # 긴 침묵 기준
+  long_pause_max: 1           # 답변당 긴 침묵 허용 횟수
+  breath_pause_sec: 0.35      # 호흡 단위를 나누는 쉼 길이
+  breath_group_range: [1.5, 8.0]  # 한 호흡에 말하는 길이(초) 적정 범위
+  latency_max: 3.0            # 첫 마디까지 허용 시간(초)
+  fillers_per_min_max: 4.0    # 습관어(분당) 상한
+video:
+  look_ratio_min: 0.70        # 카메라 응시 비율 하한
+  min_away_sec: 1.5           # 이 시간 이상 시선 이탈만 구간으로 기록
+  head_tol_deg: 12            # 시선 허용 각도
+  gaze_x_deg_per_unit: 60
+  gaze_y_deg_per_unit: 45
+  blink_per_min_max: 35       # 긴장 시 깜빡임 증가
+  smile_thr: 0.35
+  head_std_max: 6.0           # 고개 흔들림 표준편차(도)
+  roll_abs_max: 8.0           # 고개 기울기
+  shoulder_tilt_max: 6.0      # 어깨 기울기
+  hand_face_max: 1
+  face_ratio_min: 0.85        # 얼굴 인식 비율(자리 이탈·화면 밖)
+content:
+  min_time_ratio: 0.5         # 제한 시간의 절반 미만이면 짧은 답변
+  short_answer_sec: 30        # 이보다 짧으면 경고(자기소개 제외 1분 문항 기준)
+  keyword_coverage_min: 0.6
+weights:                      # 종합 점수 비중
+  voice: 0.45
+  video: 0.35
+  content: 0.20
