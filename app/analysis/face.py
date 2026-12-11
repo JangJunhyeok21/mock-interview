@@ -160,17 +160,23 @@ def make_baseline(frames: list[FrameFeat]) -> Baseline:
     )
 
 
-def is_looking(f: FrameFeat, b: Baseline, cfg: dict) -> bool:
-    if not f.face:
-        return False
+def gaze_offset(f: FrameFeat, b: Baseline, cfg: dict) -> tuple[float, float, float, float]:
+    """보정 기준 대비 (시선 x, 시선 y, 머리 x, 머리 y) 편차(도). 원본 영상 기준: x+ = 화면 오른쪽, y+ = 아래."""
     dyaw = f.yaw - b.yaw
     dpitch = f.pitch - b.pitch
     gx = f.gaze_x - b.gaze_x
     gy = f.gaze_y - b.gaze_y
-    head_tol = cfg.get("head_tol_deg", 12)
     # 머리 회전 + 눈동자 이동을 합친 대략적 시선 편차
     eff_x = dyaw + gx * cfg.get("gaze_x_deg_per_unit", 60)
     eff_y = dpitch + gy * cfg.get("gaze_y_deg_per_unit", 45)
+    return eff_x, eff_y, dyaw, dpitch
+
+
+def is_looking(f: FrameFeat, b: Baseline, cfg: dict) -> bool:
+    if not f.face:
+        return False
+    head_tol = cfg.get("head_tol_deg", 12)
+    eff_x, eff_y, _, _ = gaze_offset(f, b, cfg)
     if f.blink > 0.5:
         return True  # 깜빡임은 시선 이탈로 보지 않음
     return abs(eff_x) < head_tol and abs(eff_y) < head_tol * 1.1

@@ -104,6 +104,10 @@ class CameraThread(QThread):
         self._analyze_every = 2
         self._n = 0
         self.mirror_preview = True
+        # 미리보기: 화면이 이전 프레임을 다 그린 뒤에만 다음 프레임을 보낸다(대기열 폭주 방지)
+        self.preview_size = (960, 540)
+        self.preview_free = threading.Event()
+        self.preview_free.set()
 
     def run(self):
         self.analyzer.start()
@@ -143,10 +147,17 @@ class CameraThread(QThread):
             if self._n % self._analyze_every == 0:
                 small = cv2.resize(frame, (640, int(640 * h / w)))
                 self.analyzer.push(now, cv2.cvtColor(small, cv2.COLOR_BGR2RGB))
-            disp = cv2.flip(frame, 1) if self.mirror_preview else frame
-            rgb = cv2.cvtColor(disp, cv2.COLOR_BGR2RGB)
-            img = QImage(rgb.data, w, h, 3 * w, QImage.Format.Format_RGB888).copy()
-            self.frame_ready.emit(img)
+            if self.preview_free.is_set():
+                pw, ph = self.preview_size
+                scale = min(pw / w, ph / h, 1.0)
+                dw, dh = max(2, int(w * scale)), max(2, int(h * scale))
+                disp = cv2.resize(frame, (dw, dh), interpolation=cv2.INTER_AREA) if scale < 1.0 else frame
+                if self.mirror_preview:
+                    disp = cv2.flip(disp, 1)
+                rgb = np.ascontiguousarray(cv2.cvtColor(disp, cv2.COLOR_BGR2RGB))
+                img = QImage(rgb.data, dw, dh, 3 * dw, QImage.Format.Format_RGB888).copy()
+                self.preview_free.clear()
+                self.frame_ready.emit(img)
         with self._lock:
             if self._writer is not None:
                 self._writer.release()

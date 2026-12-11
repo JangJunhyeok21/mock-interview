@@ -9,17 +9,18 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QImage, QKeySequence, QPixmap, QShortcut
+from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QImage, QKeySequence, QPainter, QPainterPath, QPixmap, QShortcut
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
-from ..analysis.face import Baseline, is_looking, make_baseline
+from ..analysis.face import Baseline, gaze_offset, is_looking, make_baseline
 from ..capture.audio_recorder import AudioRecorder
 from ..capture.camera import CameraThread
 from ..capture.muxer import mux
 from ..parsing.base import Question, to_spoken
 from ..scoring.rules import load_thresholds
 from ..storage.sessions import AnswerRecord, Session, new_session
+from .gaze_widget import GazeIndicator
 from .tts import Speaker
 
 log = logging.getLogger(__name__)
@@ -37,59 +38,88 @@ class InterviewPage(QWidget):
         super().__init__()
         self.setObjectName("interview")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        # 질문은 화면 위쪽 가운데(웹캠 바로 아래)에 크게 — 읽는 동안에도 시선이 렌즈 근처에 머문다.
+        # 카메라는 오른쪽 아래 작은 자기 화면.
         root = QVBoxLayout(self)
-        root.setContentsMargins(28, 20, 28, 20)
+        root.setContentsMargins(44, 26, 44, 28)
+        root.setSpacing(0)
+
         top = QHBoxLayout()
         self.progress_lbl = QLabel("")
-        self.progress_lbl.setObjectName("status")
+        self.progress_lbl.setObjectName("progress")
+        self.category_lbl = QLabel("")
+        self.category_lbl.setObjectName("category")
         top.addWidget(self.progress_lbl)
+        top.addSpacing(12)
+        top.addWidget(self.category_lbl)
         top.addStretch(1)
+        ml = QLabel("마이크")
+        ml.setObjectName("hint")
+        top.addWidget(ml)
+        top.addSpacing(8)
         self.mic = QProgressBar()
+        self.mic.setObjectName("mic")
         self.mic.setRange(0, 100)
         self.mic.setTextVisible(False)
-        self.mic.setFixedWidth(140)
-        ml = QLabel("마이크")
-        ml.setObjectName("status")
-        top.addWidget(ml)
+        self.mic.setFixedWidth(110)
         top.addWidget(self.mic)
         root.addLayout(top)
+        root.addStretch(2)
 
         self.question = QLabel("")
         self.question.setObjectName("question")
         self.question.setWordWrap(True)
-        self.question.setMinimumHeight(70)
-        root.addWidget(self.question)
+        self.question.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+        self.question.setMaximumWidth(980)
+        self.question.setMinimumHeight(110)
+        qrow = QHBoxLayout()
+        qrow.addStretch(1)
+        qrow.addWidget(self.question, 20)
+        qrow.addStretch(1)
+        root.addLayout(qrow)
+        root.addSpacing(26)
 
-        self.video = QLabel()
-        self.video.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.video.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        self.video.setStyleSheet("background:#000;border-radius:12px")
-        root.addWidget(self.video, 1)
-
-        self.warn = QLabel("", self.video)
-        self.warn.setObjectName("warn")
-        self.warn.hide()
-
-        bottom = QHBoxLayout()
         self.status = QLabel("")
         self.status.setObjectName("status")
-        bottom.addWidget(self.status, 1)
+        self.status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        root.addWidget(self.status)
+        root.addSpacing(12)
         self.timebar = QProgressBar()
         self.timebar.setTextVisible(False)
-        self.timebar.setFixedWidth(320)
-        bottom.addWidget(self.timebar)
-        self.btn_done = QPushButton("답변 완료 (Space)")
+        self.timebar.setFixedWidth(420)
+        root.addWidget(self.timebar, 0, Qt.AlignmentFlag.AlignHCenter)
+        root.addSpacing(14)
+        self.warn = QLabel("")
+        self.warn.setObjectName("warn")
+        self.warn.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.warn.setFixedHeight(26)
+        root.addWidget(self.warn)
+        root.addStretch(3)
+
+        bottom = QHBoxLayout()
+        bottom.setSpacing(10)
+        self.btn_done = QPushButton("답변 완료  Space")
         self.btn_done.clicked.connect(self.on_space)
-        self.btn_skip = QPushButton("건너뛰기 (N)")
+        self.btn_skip = QPushButton("건너뛰기  N")
         self.btn_skip.clicked.connect(self.on_skip)
-        self.btn_end = QPushButton("종료 (Esc)")
+        self.btn_end = QPushButton("면접 끝내기  Esc")
         self.btn_end.clicked.connect(self.on_escape)
         for b in (self.btn_done, self.btn_skip, self.btn_end):
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            bottom.addWidget(b)
+            bottom.addWidget(b, 0, Qt.AlignmentFlag.AlignBottom)
+        bottom.addStretch(1)
+        self.gaze = GazeIndicator()
+        self.gaze.hide()
+        bottom.addWidget(self.gaze, 0, Qt.AlignmentFlag.AlignBottom)
+        bottom.addSpacing(10)
+        self.video = QLabel("카메라 준비 중")
+        self.video.setObjectName("selfview")
+        self.video.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.video.setFixedSize(352, 198)
+        bottom.addWidget(self.video, 0, Qt.AlignmentFlag.AlignBottom)
         root.addLayout(bottom)
 
-        for key, fn in (("Space", self.on_space), ("N", self.on_skip), ("Escape", self.on_escape)):
+        for key, fn in (("Space", self.on_space), ("N", self.on_skip), ("Escape", self.on_escape), ("G", self.toggle_gaze)):
             sc = QShortcut(QKeySequence(key), self)
             sc.activated.connect(fn)
 
@@ -120,6 +150,13 @@ class InterviewPage(QWidget):
         self.pending = []
         self.baseline = Baseline()
         self.away_since = None
+        self.paused = False
+        self.gaze.tol = float(self.th["video"].get("head_tol_deg", 12))
+        self.gaze.mirror = settings.get("mirror", True)
+        self.gaze.calibrated = False
+        self.gaze.trail.clear()
+        self.gaze.reset_ratio(False)
+        self.gaze.setVisible(settings.get("gaze_view", True))
 
         self.speaker = Speaker(settings.get("tts_rate", 0) / 10)
         self.speaker.finished.connect(self._on_tts_done)
@@ -137,7 +174,7 @@ class InterviewPage(QWidget):
         self.cam.start()
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.tick.start()
-        self.question.setText("카메라를 준비하는 중…")
+        self._show_question("카메라를 준비하는 중…")
         self.status.setText("")
         self.setFocus()
         QTimer.singleShot(1200, self._begin)
@@ -145,12 +182,13 @@ class InterviewPage(QWidget):
     def _begin(self):
         if self.settings.get("calibrate", True):
             self.state = "calib"
-            self.question.setText("카메라 렌즈를 편하게 바라봐 주세요.")
+            self._show_question("카메라 렌즈를 편하게 바라봐 주세요.")
             self.status.setText("시선 기준을 잡는 중입니다 (5초)")
             self.t_state = time.perf_counter()
             self.state_len = 5.0
             self.cam.analyzer.set_bucket("calib")
         else:
+            self.state = "gap"
             self._next()
 
     def _cleanup_devices(self):
@@ -166,17 +204,22 @@ class InterviewPage(QWidget):
 
     # ------------------------------------------------------------ 진행
     def _next(self):
+        if self.state != "gap":
+            return  # 이미 다음 질문으로 넘어갔거나 종료됨(중복 예약 무시)
         self.i += 1
         if self.i >= len(self.queue):
             self._finish()
             return
         item = self.queue[self.i]
+        log.info("질문 %d/%d%s: %s", self.i + 1, len(self.queue), " (꼬리)" if item["follow"] else "", item["text"][:40])
         if not item["follow"]:
             self.main_done += 1
         tag = "꼬리질문" if item["follow"] else f"질문 {self.main_done}/{self.main_total}"
         cat = item["q"].category
-        self.progress_lbl.setText(f"{tag}" + (f"  ·  {cat}" if cat and not item["follow"] else ""))
-        self.question.setText(item["text"] if not item["q"].context or item["follow"] else f"[{item['q'].context}] {item['text']}")
+        self.progress_lbl.setText(tag)
+        self.category_lbl.setText(cat if cat and not item["follow"] else "")
+        self._set_rec(False)
+        self._show_question(item["text"] if not item["q"].context or item["follow"] else f"[{item['q'].context}] {item['text']}")
         self.state = "ask"
         self.status.setText("면접관이 질문하는 중…")
         self.timebar.setValue(0)
@@ -212,6 +255,8 @@ class InterviewPage(QWidget):
         self.t_state = t0
         self.state_len = float(item["limit"])
         self.away_since = None
+        self.gaze.reset_ratio(True)
+        self._set_rec(True)
 
     def _stop_answer(self, hit_limit: bool):
         t1 = time.perf_counter()
@@ -222,7 +267,7 @@ class InterviewPage(QWidget):
         rec.hit_limit = hit_limit
         self.session.answers.append(rec)
         self.session.save()
-        self.warn.hide()
+        self.warn.setText("")
         cam = self.cam
         d = self.dir
         self.pending.append(self.pool.submit(self._finalize, cam, rec, d))
@@ -234,6 +279,7 @@ class InterviewPage(QWidget):
             self.queue.insert(self.i + 1, {"q": q, "text": fq, "spoken": to_spoken(fq), "follow": True,
                                            "parent": rec.idx, "limit": max(30, int(self.settings["answer_sec"] * 0.75))})
         self.state = "gap"
+        self._set_rec(False)
         self.status.setText("저장 중…")
         QTimer.singleShot(900, self._next)
 
@@ -261,9 +307,11 @@ class InterviewPage(QWidget):
 
     def _finish(self):
         self.state = "done"
-        self.question.setText("수고하셨습니다. 녹화를 정리하고 있습니다…")
+        self._show_question("수고하셨습니다. 녹화를 정리하고 있습니다…")
         self.status.setText("")
         self.progress_lbl.setText("")
+        self.category_lbl.setText("")
+        self._set_rec(False)
         if self.speaker:
             self.speaker.say("수고하셨습니다.")
         pool, pending = self.pool, list(self.pending)
@@ -294,6 +342,9 @@ class InterviewPage(QWidget):
 
     # ------------------------------------------------------------ 입력
     def on_space(self):
+        log.info("키 Space (state=%s, i=%s)", self.state, getattr(self, "i", None))
+        if self.paused:
+            return
         if self.state == "prep":
             self._start_answer()
         elif self.state == "answer":
@@ -302,10 +353,12 @@ class InterviewPage(QWidget):
             self._stop_answer(hit_limit=False)
         elif self.state == "ask":
             self.speaker.stop()
-            self.state = "ask"
             self._on_tts_done()
 
     def on_skip(self):
+        log.info("키 N (state=%s, i=%s)", self.state, getattr(self, "i", None))
+        if self.paused:
+            return
         if self.state in ("ask", "prep"):
             self.speaker.stop()
             self.state = "gap"
@@ -323,10 +376,20 @@ class InterviewPage(QWidget):
             QTimer.singleShot(200, self._next)
 
     def on_escape(self):
-        if self.state in ("done", "idle"):
+        log.info("키 Esc (state=%s, i=%s)", self.state, getattr(self, "i", None))
+        if self.state in ("done", "idle") or self.paused:
             return
-        r = QMessageBox.question(self, "면접 종료", "지금까지 답한 내용으로 면접을 끝내고 분석할까요?\n(아니오를 누르면 계속합니다)")
+        self.paused = True
+        t_pause = time.perf_counter()
+        try:
+            r = QMessageBox.question(self, "면접 종료", "지금까지 답한 내용으로 면접을 끝내고 분석할까요?\n(아니오를 누르면 계속합니다)")
+        finally:
+            self.paused = False
         if r != QMessageBox.StandardButton.Yes:
+            if self.state in ("prep", "calib"):
+                self.t_state += time.perf_counter() - t_pause  # 멈춘 시간만큼 연장
+            return
+        if self.state in ("done", "idle"):
             return
         if self.state == "answer":
             self._stop_answer(hit_limit=False)
@@ -339,9 +402,19 @@ class InterviewPage(QWidget):
 
     # ------------------------------------------------------------ 주기 처리
     def _on_tick(self):
+        if self.paused:
+            return
+        try:
+            self._tick()
+        except Exception:  # noqa: BLE001
+            log.exception("tick failed (state=%s)", self.state)
+
+    def _tick(self):
         if self.audio:
             self.mic.setValue(int(self.audio.level * 100))
         now = time.perf_counter()
+        if self.gaze.isVisible():
+            self._update_gaze(now)
         if self.state == "calib":
             left = self.state_len - (now - self.t_state)
             self.timebar.setValue(int(100 * (1 - left / self.state_len)))
@@ -349,13 +422,14 @@ class InterviewPage(QWidget):
                 self.cam.analyzer.set_bucket(None)
                 frames = self.cam.analyzer.take("calib")
                 self.baseline = make_baseline(frames)
+                self.gaze.calibrated = self.baseline.calibrated
                 if not self.baseline.calibrated:
                     self.status.setText("얼굴을 찾지 못해 기본 기준으로 진행합니다.")
                 self.state = "gap"
                 QTimer.singleShot(600, self._next)
         elif self.state == "prep":
             left = self.state_len - (now - self.t_state)
-            self.status.setText(f"생각할 시간 {max(0, left):.0f}초 — 바로 답하려면 Space")
+            self.status.setText(f"생각할 시간 {max(0, left):.0f}초   바로 답하려면 Space")
             self.timebar.setValue(int(100 * (1 - left / self.state_len)))
             if left <= 0:
                 self._start_answer()
@@ -364,11 +438,45 @@ class InterviewPage(QWidget):
             left = self.state_len - el
             self.timebar.setValue(int(100 * min(1, el / self.state_len)))
             self.status.setText(f"● 녹화 중  {int(el) // 60}:{int(el) % 60:02d} / {int(self.state_len) // 60}:{int(self.state_len) % 60:02d}"
-                                f"  —  다 말했으면 Space")
+                                f"   다 말했으면 Space")
             if self.settings.get("overlay", True):
                 self._overlay(now)
             if left <= 0:
                 self._stop_answer(hit_limit=True)
+
+    def toggle_gaze(self):
+        if self.state in ("idle", "done"):
+            return
+        self.gaze.setVisible(not self.gaze.isVisible())
+        self.settings["gaze_view"] = self.gaze.isVisible()
+
+    def _set_rec(self, on: bool):
+        """녹화 중이면 상태 문구·진행 막대를 빨강으로."""
+        self.status.setProperty("rec", "true" if on else "false")
+        self.timebar.setObjectName("recording" if on else "")
+        for w in (self.status, self.timebar):
+            w.style().unpolish(w)
+            w.style().polish(w)
+
+    def _show_question(self, text: str):
+        """긴 질문은 글자를 줄여 3~4줄 안에 들어오게 한다."""
+        n = len(text)
+        px = 40 if n <= 40 else 35 if n <= 70 else 30 if n <= 120 else 26
+        self.question.setStyleSheet(f"font-size: {px}px;")
+        self.question.setText(text)
+
+    def _update_gaze(self, now: float):
+        f = self.cam.analyzer.latest if self.cam else None
+        count = self.state == "answer"
+        if f is None or now - f.t > 1.5:
+            self.gaze.update_state(face=False, looking=False, stale=True, count=False)
+            return
+        if not f.face:
+            self.gaze.update_state(face=False, looking=False, count=count)
+            return
+        ex, ey, hx, hy = gaze_offset(f, self.baseline, self.th["video"])
+        self.gaze.update_state(face=True, looking=is_looking(f, self.baseline, self.th["video"]),
+                               eff_x=ex, eff_y=ey, head_x=hx, head_y=hy, count=count)
 
     def _overlay(self, now: float):
         f = self.cam.analyzer.latest if self.cam else None
@@ -386,17 +494,31 @@ class InterviewPage(QWidget):
                 self.away_since = now
             if now - self.away_since > 1.5:
                 self.warn.setText(msg)
-                self.warn.adjustSize()
-                self.warn.move(16, 16)
-                self.warn.show()
         else:
             self.away_since = None
-            self.warn.hide()
+            self.warn.setText("")
 
     def _on_frame(self, img: QImage):
-        pm = QPixmap.fromImage(img).scaled(self.video.size(), Qt.AspectRatioMode.KeepAspectRatio,
-                                           Qt.TransformationMode.SmoothTransformation)
-        self.video.setPixmap(pm)
+        cam = self.cam
+        try:
+            size = self.video.size()
+            if cam is not None:
+                cam.preview_size = (max(320, size.width()), max(180, size.height()))
+            # 자기 화면 칸을 꽉 채우고(넘치는 부분은 잘라냄) 모서리를 둥글게
+            img = img.scaled(size, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.FastTransformation)
+            pm = QPixmap(size)
+            pm.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(pm)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            path = QPainterPath()
+            path.addRoundedRect(QRectF(0, 0, size.width(), size.height()), 10, 10)
+            painter.setClipPath(path)
+            painter.drawImage((size.width() - img.width()) // 2, (size.height() - img.height()) // 2, img)
+            painter.end()
+            self.video.setPixmap(pm)
+        finally:
+            if cam is not None:
+                cam.preview_free.set()
 
     def _on_cam_error(self, msg: str):
         QMessageBox.critical(self, "카메라 오류", msg + "\n설정에서 다른 카메라를 골라 주세요.")

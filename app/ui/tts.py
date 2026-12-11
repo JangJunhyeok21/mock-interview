@@ -62,11 +62,15 @@ class Speaker(QObject):
         eng.say(text)
 
     def stop(self):
-        for e in (self._ko, self._en):
-            if e is not None:
-                e.stop()
+        """낭독 중단. finished 신호는 보내지 않는다(엔진이 stop 안에서 Ready를 바로 알려도 무시)."""
         self._speaking = False
         self._guard.stop()
+        for e in (self._ko, self._en):
+            if e is not None and e.state() == QTextToSpeech.State.Speaking:
+                try:
+                    e.stop()
+                except Exception:  # noqa: BLE001
+                    log.exception("TTS stop failed")
 
     def _on_state(self, state):
         if self._speaking and state == QTextToSpeech.State.Ready and self.sender() is self._active:

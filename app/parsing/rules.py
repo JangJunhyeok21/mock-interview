@@ -24,6 +24,14 @@ INTERVIEWER_RE = re.compile(r"면접관\s*[A-Za-z가-힣0-9]?\s*[:：]?")
 FOLLOW_PREFIX = re.compile(r"^\s*(?:↳|└|ㄴ\s|\+\s*a\b|꼬리(?:질문)?\s*[:：])\s*")
 FOLLOW_CUE = re.compile(r"^(그럼|그러면|그래서|만약에|그렇다면|그게|그건|왜\s|어느\s쪽|그\s경험)")
 KEYWORD_LINE = re.compile(r"^\**\s*(키워드|keyword|핵심)\s*[:：]\s*(.+?)\**$", re.I)
+# "17-1. 그 의견을 낸 사람은?" / "Q1-2." / "1-a." → 바로 앞 본질문의 꼬리질문
+SUBNUM = re.compile(r"^\s*(?:Q\s*)?(\d{1,3})\s*[-–]\s*(\d{1,2}|[a-zA-Z])\s*[.)]?\s+(.+)$")
+LEAD_BULLET = re.compile(r"^[·•‧∙・]\s*")
+TIME_LINE = re.compile(r"^\**\s*(?:답변\s*)?(?:시간|제한\s*시간)\s*[:：]\s*(\d+)\s*(초|분)", re.I)
+INLINE_FOLLOW = re.compile(r"\s*[└↳]\s*")
+SCHEDULE_LINE = re.compile(r"[:：]\s*\d+\s*(?:분|초|min|sec)\s*$", re.I)
+ARROW = re.compile(r"\s*(?:->|→|=>)\s*")
+SUB_MARKER = re.compile(r"^(?:\(?\d{1,2}\)|[①-⑳]|[a-z][.)])$")  # 본질문(Q1.) 아래 1) 2) ① ② a) = 꼬리질문
 
 
 def clean(text: str) -> str:
@@ -86,6 +94,7 @@ class _Builder:
         self.last: Question | None = None
         self.pending_label: str | None = None  # "질문 3. 면접관 B" 같은 라벨 다음 줄이 질문
         self.just_added = False
+        self.from_label = False  # 마지막 질문이 "Q1." / "질문 1." 라벨로 시작했는지
 
     def add(self, text: str, score: float, *, context: str = "", section: bool = False) -> Question:
         t = clean(text)
@@ -102,6 +111,7 @@ class _Builder:
         self.last = q
         self.section = q if section else None
         self.just_added = True
+        self.from_label = False
         return q
 
     def demote_empty_section(self) -> None:
@@ -114,9 +124,22 @@ class _Builder:
         self.section = None
 
     def follow(self, text: str) -> None:
-        t = clean(FOLLOW_PREFIX.sub("", text))
-        if self.last and t:
-            self.last.followups.append(t)
+        """꼬리질문 추가. "A? └ B?"처럼 이어진 것은 나누고, "질문? → 답변메모"의 메모는 본질문 스크립트로."""
+        if not self.last:
+            return
+        q = self.last
+        for part in INLINE_FOLLOW.split(clean(FOLLOW_PREFIX.sub("", text))):
+            part = FOLLOW_PREFIX.sub("", part).strip()
+            if not part:
+                continue
+            pieces = ARROW.split(part, maxsplit=1)
+            ftext = strip_num(pieces[0]).strip(" :：-")
+            memo = pieces[1].strip() if len(pieces) > 1 else ""
+            if len(ftext) >= 2 and ftext not in q.followups:
+                q.followups.append(ftext)
+            if memo:
+                line = f"↳ {ftext}: {memo}" if ftext else memo
+                q.script = (q.script + "\n" + line).strip() if q.script else line
         self.just_added = True
 
     def note(self, text: str) -> None:
@@ -124,6 +147,11 @@ class _Builder:
         if not q:
             return
         t = clean(text)
+        tm = TIME_LINE.match(t)
+        if tm:
+            n = int(tm.group(1))
+            q.answer_seconds = n * 60 if tm.group(2) == "분" else n
+            return
         m = KEYWORD_LINE.match(t)
         if m:
             q.keywords.extend(k.strip() for k in re.split(r"[/,·|]", m.group(2)) if k.strip())
@@ -157,7 +185,7 @@ def _table(b: _Builder, rows: list[list[str]]) -> None:
         first = r[0].strip() if r else ""
         if not clean(cell):
             continue
-        if first.startswith("↳") or FOLLOW_PREFIX.match(cell):
+        if first.startswith("↳") or FOLLOW_PREFIX.match(cell) or re.match(r"^\d+\s*[-–]\s*\w+$", first):
             b.follow(cell)
             continue
         ctx = ""
@@ -180,6 +208,11 @@ def blocks_to_questions(blocks: list[Block], source: str = "", loose_items: bool
         kind = blk.kind
         if kind == "heading":
             text = clean(blk.text)
+            sm = SUBNUM.match(text)
+            if sm and blk.level >= 3 and b.last is not None:
+                b.follow(sm.group(3))
+                b.section = b.last
+                continue
             body = strip_num(text)
             numbered = body != text
             b.pending_label = None
@@ -203,12 +236,27 @@ def blocks_to_questions(blocks: list[Block], source: str = "", loose_items: bool
             _table(b, blk.rows)
             continue
 
-        text = clean(blk.text)
+        text = LEAD_BULLET.sub("", clean(blk.text))
         if not text:
             continue
 
         if kind == "note":
             b.note(text)
+            continue
+
+        # "시간: 90초" / "키워드: …" 줄은 직전 질문에 붙인다
+        if b.last is not None and kind in ("para", "item") and (TIME_LINE.match(text) or KEYWORD_LINE.match(text)):
+            b.note(text)
+            continue
+
+        # "17-1. …" 하위 번호 = 꼬리질문
+        sm = SUBNUM.match(text)
+        if sm and kind in ("para", "item"):
+            b.pending_label = None
+            if b.last is not None:
+                b.follow(sm.group(3))
+            else:
+                b.add(sm.group(3), max(question_score(sm.group(3)), 0.7))
             continue
 
         # "질문 3. 면접관 B" 라벨
@@ -223,7 +271,14 @@ def blocks_to_questions(blocks: list[Block], source: str = "", loose_items: bool
                 b.follow(rest)
             else:
                 b.add(rest, max(question_score(rest), 0.8))
+                b.from_label = True
             continue
+
+        # Q1. 본질문 아래 "1) …" "① …" 목록 = 꼬리질문
+        if kind == "item" and SUB_MARKER.match(blk.marker) and b.last is not None and (b.from_label or b.section is not None):
+            if question_score(text) >= 0.5:
+                b.follow(text)
+                continue
 
         if b.pending_label:
             if text.startswith("(") and text.endswith(")"):
@@ -234,10 +289,24 @@ def blocks_to_questions(blocks: list[Block], source: str = "", loose_items: bool
                 b.follow(text)
             else:
                 b.add(text, max(question_score(text), 0.8))
+                b.from_label = True
             continue
 
         if FOLLOW_PREFIX.match(text):
             b.follow(text)
+            continue
+
+        if INLINE_FOLLOW.search(text) and not FOLLOW_PREFIX.match(text):
+            head, tail = INLINE_FOLLOW.split(text, maxsplit=1)
+            hs = strip_num(ARROW.split(head, maxsplit=1)[0])
+            if b.section is None and question_score(hs) >= 0.9:
+                b.add(hs, question_score(hs))
+                rest = ARROW.split(head, maxsplit=1)
+                if len(rest) > 1 and rest[1].strip():
+                    b.note(rest[1])
+            elif head.strip():
+                b.note(head)
+            b.follow(tail)
             continue
 
         if b.section is not None:
@@ -252,10 +321,18 @@ def blocks_to_questions(blocks: list[Block], source: str = "", loose_items: bool
         if kind == "quote":
             continue
 
-        parts = re.split(r"\s*(?:->|→|=>)\s*", text, maxsplit=1)
+        parts = ARROW.split(text, maxsplit=1)
         left = strip_num(parts[0].strip())
         right = parts[1] if len(parts) > 1 else ""
         score = question_score(left)
+        if SCHEDULE_LINE.search(left) and "?" not in left:
+            b.just_added = False
+            continue  # "자기소개와 지원동기: 5분" 같은 진행 시간표
+        numbered = left != parts[0].strip() or bool(re.match(r"\d", blk.marker))
+        if (numbered or kind == "para") and score < 0.9 and len(left) <= 40 and (" · " in left or NOT_QUESTION_HEAD.search(left)):
+            b.category = left
+            b.just_added = False
+            continue
         threshold = 0.5 if kind == "item" else 0.9
         if kind == "item" and not loose_items and score < 0.9:
             score = min(score, 0.4)  # md 목록의 명사형 항목은 후보로만(기본 해제)

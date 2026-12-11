@@ -23,6 +23,7 @@ class Block:
     text: str = ""
     level: int = 0
     rows: list[list[str]] = field(default_factory=list)
+    marker: str = ""  # 목록 표시("-", "1.", "1)", "①" 등)
 
 
 SUPPORTED = {".md", ".markdown", ".txt", ".docx", ".pdf", ".hwp", ".hwpx"}
@@ -70,6 +71,12 @@ def _split_row(line: str) -> list[str]:
     if s.endswith("|"):
         s = s[:-1]
     return [c.strip() for c in re.split(r"(?<!\\)\|", s)]
+
+
+_STANDALONE_RE = re.compile(
+    r"^(?:↳|└|ㄴ\s|꼬리(?:질문)?\s*[:：]|\**\s*(?:답변\s*)?(?:시간|제한\s*시간|키워드|keyword)\s*[:：]|(?:Q\s*)?\d{1,3}\s*[-–]\s*\w{1,2}\s*[.)]\s|Q\s*\d{1,3}\s*[.:)]\s)",
+    re.I,
+)
 
 
 def parse_markdown(text: str) -> list[Block]:
@@ -129,7 +136,14 @@ def parse_markdown(text: str) -> list[Block]:
         if _LIST_RE.match(line):
             flush()
             indent = len(line) - len(line.lstrip())
-            blocks.append(Block("item", _LIST_RE.sub("", line, count=1).strip(), level=indent))
+            mk = _LIST_RE.match(line).group(0).strip()
+            blocks.append(Block("item", _LIST_RE.sub("", line, count=1).strip(), level=indent, marker=mk))
+            i += 1
+            continue
+        if _STANDALONE_RE.match(s):
+            # 꼬리질문·시간·키워드 줄은 앞 문단에 붙이지 않고 따로 읽는다
+            flush()
+            blocks.append(Block("para", s))
             i += 1
             continue
         para.append(line)
@@ -155,8 +169,10 @@ def parse_plain_lines(lines: list[str]) -> list[Block]:
         elif s.startswith("->") or s.startswith("→") or s.startswith("=>"):
             blocks.append(Block("note", s.lstrip("-=>→ ").strip()))
         elif _DASH_ITEM_RE.match(s) or _LIST_RE.match(s):
-            txt = _LIST_RE.sub("", s, count=1) if _LIST_RE.match(s) else _DASH_ITEM_RE.sub("", s, count=1)
-            blocks.append(Block("item", txt.strip(), level=len(line) - len(line.lstrip())))
+            lm = _LIST_RE.match(s)
+            mk = lm.group(0).strip() if lm else _DASH_ITEM_RE.match(s).group(0).strip()
+            txt = _LIST_RE.sub("", s, count=1) if lm else _DASH_ITEM_RE.sub("", s, count=1)
+            blocks.append(Block("item", txt.strip(), level=len(line) - len(line.lstrip()), marker=mk))
         elif s.startswith("*") and not s.startswith("**") and len(s) < 60:
             blocks.append(Block("heading", s.lstrip("* ").strip(), level=2))
         elif re.match(r"^[\[【<■◆▶]", s) and len(s) < 60 and not s.rstrip().endswith("?"):
@@ -205,14 +221,83 @@ def extract_docx(p: Path) -> list[Block]:
 
 
 # ---------------------------------------------------------------- pdf
+_LINE_START_MARK = re.compile(r"^([-•·*#└↳ㄴ+]|->|→|=>|\d{1,3}\s*[-–.)]|Q\s*\d|질문\s*\d|[①-⑳]|[\[【<■◆▶※])")
+_LINE_END_FULL = re.compile(r"([?？.!。…:：)\]」\"'”]|[다요까죠음함됨임나가지냐])\s*$")
+
+
+def merge_wrapped(lines: list[str], min_len: int = 25) -> list[str]:
+    """PDF에서 폭 때문에 잘린 줄을 이어 붙인다. 앞줄이 충분히 길고 문장이 안 끝났으며, 다음 줄이 새 항목 표시로 시작하지 않을 때."""
+    out: list[str] = []
+    for raw in lines:
+        s = raw.strip()
+        if not s:
+            out.append("")
+            continue
+        prev = out[-1] if out else ""
+        if prev and len(prev) >= min_len and not _LINE_END_FULL.search(prev) and not _LINE_START_MARK.match(s):
+            out[-1] = prev.rstrip() + " " + s
+        else:
+            out.append(s)
+    return out
+
+
+_Q_END = re.compile(r"(\?|까요|나요|가요|니까|습니까|는가|은가|인가|는지|은지|할지|세요|주세요|봐라|하라)[\s?.!]*$")
+_LABEL_START = re.compile(r"^(Q\s*\d|질문\s*\d|\d{1,3}\s*[.)]|\d{1,3}\s*[-–]\s*\w+\s*[.)]?\s)")
+
+
+def merge_pdf_rows(rows: list[tuple[str, int]], min_len: int = 25) -> list[str]:
+    """PDF 줄 잇기. 같은 블록이면 merge_wrapped 규칙, 블록이 다르면 '번호 붙은 질문'이 다음 1~2줄 안에서
+    질문 어미로 끝날 때만 잇는다(표 칸처럼 줄마다 블록이 나뉘는 PDF 대응)."""
+    out: list[str] = []
+    out_bid: list[int] = []
+    i = 0
+    while i < len(rows):
+        s, b = rows[i]
+        if not s:
+            out.append("")
+            out_bid.append(b)
+            i += 1
+            continue
+        prev = out[-1] if out else ""
+        joinable = bool(prev) and len(prev) >= min_len and not _LINE_END_FULL.search(prev) and not _LINE_START_MARK.match(s)
+        if joinable and out_bid[-1] == b and not (_Q_END.search(s) and not _LABEL_START.match(prev) and len(s) >= 8):
+            out[-1] = prev.rstrip() + " " + s
+            i += 1
+            continue
+        if joinable and _LABEL_START.match(prev) and not _Q_END.search(prev):
+            nxt = rows[i + 1][0] if i + 1 < len(rows) else ""
+            if _Q_END.search(s):
+                out[-1] = prev.rstrip() + " " + s
+                out_bid[-1] = b
+                i += 1
+                continue
+            if nxt and not _LINE_START_MARK.match(nxt) and _Q_END.search(nxt) and len(s) < 60:
+                out[-1] = prev.rstrip() + " " + s + " " + nxt
+                out_bid[-1] = rows[i + 1][1]
+                i += 2
+                continue
+        out.append(s)
+        out_bid.append(b)
+        i += 1
+    return out
+
+
 def extract_pdf(p: Path) -> list[Block]:
     import pymupdf
 
-    lines: list[str] = []
+    rows: list[tuple[str, int]] = []  # (줄, 블록 번호)
+    bid = 0
     with pymupdf.open(str(p)) as doc:
         for page in doc:
-            lines.extend(page.get_text().splitlines())
-    return parse_plain_lines(lines)
+            for b in page.get_text("dict").get("blocks", []):
+                bid += 1
+                for ln in b.get("lines", []):
+                    t = "".join(sp.get("text", "") for sp in ln.get("spans", [])).replace("\xa0", " ").strip()
+                    if t:
+                        rows.append((t, bid))
+            bid += 1
+            rows.append(("", bid))
+    return parse_plain_lines(merge_pdf_rows(rows))
 
 
 # ---------------------------------------------------------------- hwp (HWP 5.0 binary)

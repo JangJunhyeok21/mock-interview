@@ -13,24 +13,23 @@ if __package__ in (None, ""):
 
 
 def main():
+    from app.diagnostics import HangWatchdog, setup_logging
     from app.gpu import register_cuda_dlls
     from app.paths import user_data_dir
 
+    setup_logging(user_data_dir())
+    logging.getLogger("app").info("시작")
     register_cuda_dlls()
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-        handlers=[logging.FileHandler(user_data_dir() / "app.log", encoding="utf-8"), logging.StreamHandler()],
-    )
     from PySide6.QtWidgets import QApplication
 
     from app.ui.main_window import MainWindow
-    from app.ui.style import QSS
+    from app.ui.style import apply_theme
 
     app = QApplication(sys.argv)
     app.setApplicationName("MockInterview")
-    app.setStyle("Fusion")
-    app.setStyleSheet(QSS)
+    apply_theme(app)
+    watchdog = HangWatchdog(user_data_dir())
+    watchdog.start(app)
     w = MainWindow()
     w.show()
     sys.exit(app.exec())
